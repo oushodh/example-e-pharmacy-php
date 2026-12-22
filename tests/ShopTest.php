@@ -46,6 +46,7 @@ final class ShopTest extends TestCase
         $this->assertStringContainsString('Napa &lt;b&gt;500&lt;/b&gt;', $html);
         $this->assertStringContainsString('Per unit: Tk 1.2 (source: dgda)', $html);
         $this->assertStringContainsString('Per strip: Tk 12 (source: dgda)', $html);
+        $this->assertStringContainsString('Maker: Beximco Pharmaceuticals Ltd.', $html);
         $this->assertStringContainsString('Pack: Tablet', $html);
         $this->assertStringNotContainsString('Strength', $html); // null: left out, not 0
         $this->assertStringContainsString('Price: Tk 1.2', $html);

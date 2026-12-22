@@ -16,7 +16,8 @@ It is an example, not production software. It has no cart, no login and no check
 - `needs_prescription` is the store's own rule. The API has no such field.
 - A null field is left out. It is never shown as 0.
 - Errors: when the API fails, the page shows your own fields and says that medicine details are unavailable, and the
-  error is logged. The SDK retries `429` itself, and waits for `Retry-After`.
+  error is logged. The SDK retries `429 rate_limited` itself, and waits for `Retry-After`. A used-up daily or monthly
+  limit is not retried.
 - All output is escaped.
 - Not medical advice: the data describes medicines.
 
@@ -30,7 +31,7 @@ cp .env.example .env     # then put your key after OUSHODH_API_KEY=
 ```
 
 Use a test key from the member portal (https://app.oushodh.dev) while you try it. A new account starts on the free
-tier: one test key and 1,000 requests a month, enough to try this example. Sign up at https://app.oushodh.dev/sign-up.
+tier: one test key and 300 requests a month, enough to try this example. Sign up at https://app.oushodh.dev/sign-up.
 
 | Variable | What it does |
 |---|---|
