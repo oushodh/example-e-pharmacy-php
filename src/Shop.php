@@ -77,7 +77,7 @@ final class Shop
             ? '<img src="' . self::e($d->productImage) . '" alt="' . self::e($d->productName) . '" width="160">' : '';
         $facts = [
             'Generic' => $d->genericName, 'Strength' => $d->strength, 'Form' => $d->dosageForm,
-            'Maker' => $d->manufacturer, 'Pack' => trim(($d->size ?? '') . ' ' . ($d->unit ?? '')) ?: null,
+            'Maker' => $d->manufacturer?->name, 'Pack' => trim(($d->size ?? '') . ' ' . ($d->unit ?? '')) ?: null,
         ];
         $list = '';
         foreach ($facts as $label => $value) {
