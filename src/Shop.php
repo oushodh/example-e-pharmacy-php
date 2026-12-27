@@ -6,123 +6,151 @@ namespace App;
 
 use Oushodh\Client;
 use Oushodh\Exception\OushodhException;
-use Oushodh\Model\MedicineDetail;
 use PDO;
 
-/** The two pages. Each route returns [status, html]. */
+/** The routes. Without a key there is no client: the pages still open, and say what to do. */
 final class Shop
 {
-    public function __construct(private PDO $db, private Client $client)
+    private const NO_KEY = 'Set OUSHODH_API_KEY in .env, then start again. Get a free key: https://app.oushodh.dev/keys';
+
+    public function __construct(private PDO $db, private ?Client $client)
     {
     }
 
-    /** @return array{0: int, 1: string} */
-    public function handle(string $method, string $path): array
+    /**
+     * @param array<mixed> $query
+     * @param array<mixed> $form
+     */
+    public function handle(string $method, string $path, array $query = [], array $form = []): Response
     {
-        if ($method === 'GET' && $path === '/') {
-            return [200, $this->index()];
-        }
-        if ($method === 'GET' && preg_match('#^/products/([^/]+)$#', $path, $m)) {
-            return $this->product(rawurldecode($m[1]));
-        }
-
-        return [404, self::page('Not found', '<p>No such page.</p>')];
+        return match (true) {
+            $method === 'GET' && $path === '/' => $this->index(),
+            $method === 'GET' && $path === '/add-product' => $this->form(),
+            $method === 'POST' && $path === '/products' => $this->add($form),
+            $method === 'GET' && preg_match('#^/products/([^/]+)$#', $path, $m) === 1 => $this->product(rawurldecode($m[1])),
+            $method === 'GET' && $path === '/search' => $this->search($query['q'] ?? null),
+            $method === 'GET' && preg_match('#^/images/([^/]+)$#', $path, $m) === 1 => $this->image(rawurldecode($m[1])),
+            default => $this->notFound(),
+        };
     }
 
-    private function index(): string
+    private function index(): Response
     {
-        $rows = '';
-        foreach ($this->db->query('SELECT * FROM products ORDER BY sku') as $p) {
-            $rows .= '<li><a href="/products/' . rawurlencode($p['sku']) . '">' . self::e($p['label']) . '</a> '
-                . self::money($p['price']) . ', ' . ($p['stock'] > 0 ? 'in stock' : 'out of stock')
-                . ($p['needs_prescription'] ? ', prescription needed' : '') . '</li>';
-        }
-
-        return self::page('Products', "<h1>Products</h1><ul>$rows</ul>");
+        return $this->page('products', 'Products', ['products' => $this->db->query('SELECT * FROM products ORDER BY sku')]);
     }
 
-    /** @return array{0: int, 1: string} */
-    private function product(string $sku): array
+    /**
+     * @param array<string, string> $old
+     * @param array<string, string> $errors
+     */
+    private function form(array $old = [], array $errors = []): Response
     {
-        $stmt = $this->db->prepare('SELECT * FROM products WHERE sku = ?');
-        $stmt->execute([$sku]);
-        $p = $stmt->fetch();
-        if ($p === false) {
-            return [404, self::page('Not found', '<p>No such product.</p>')];
+        return $this->page('add-product', 'Add a product', ['old' => $old, 'errors' => $errors], $errors ? 422 : 200);
+    }
+
+    /** @param array<mixed> $form */
+    private function add(array $form): Response
+    {
+        $in = [];
+        foreach (['oushodh_uuid', 'label', 'sku', 'price', 'stock'] as $name) {
+            $in[$name] = is_string($form[$name] ?? null) ? trim($form[$name]) : '';
+        }
+        $in['needs_prescription'] = isset($form['needs_prescription']) ? '1' : '0';
+
+        $errors = array_filter([
+            'oushodh_uuid' => preg_match('/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/D', $in['oushodh_uuid']) ? '' : 'Search for the medicine and pick it from the list.',
+            'label' => $in['label'] !== '' && mb_strlen($in['label']) <= 150 ? '' : 'Write a name of 1 to 150 letters.',
+            'sku' => preg_match('/^[A-Za-z0-9_-]{1,50}$/D', $in['sku']) ? '' : 'Use 1 to 50 letters, numbers, - and _.',
+            'price' => preg_match('/^\d{1,7}(\.\d{1,2})?$/D', $in['price']) ? '' : 'Write a price such as 12.50.',
+            'stock' => preg_match('/^\d{1,7}$/D', $in['stock']) ? '' : 'Write a whole number.',
+        ]);
+        if (!isset($errors['sku']) && $this->find($in['sku'])) {
+            $errors['sku'] = 'You already have a product with this SKU.';
+        }
+        if ($errors) {
+            return $this->form($in, $errors);
+        }
+
+        $this->db->prepare('INSERT INTO products (oushodh_uuid, label, sku, price, stock, needs_prescription) VALUES (?, ?, ?, ?, ?, ?)')
+            ->execute(array_values($in));
+
+        return new Response('', 303, ['Location' => '/products/' . $in['sku']]);
+    }
+
+    private function product(string $sku): Response
+    {
+        $product = $this->find($sku);
+        if (!$product) {
+            return $this->notFound();
         }
 
         // Details are read live, each time the page opens. They are not saved.
-        $detail = null;
-        if ($p['oushodh_uuid'] !== null) {
+        $medicine = null;
+        if ($product['oushodh_uuid'] !== null) {
             try {
-                $detail = $this->client->getMedicine($p['oushodh_uuid']);
+                $answer = $this->client?->getMedicine($product['oushodh_uuid']);
+                $medicine = $answer ? new Medicine($answer) : null;
             } catch (OushodhException $e) {
-                error_log("details for $sku not available: " . $e->getMessage());
+                error_log("Oushodh: no details for $sku: " . $e->getMessage());
             }
         }
-
-        $body = '<p><a href="/">All products</a></p><h1>' . self::e($p['label']) . '</h1>'
-            . ($detail ? self::details($detail) : '<p>Medicine details are unavailable right now.</p>')
-            . '<h2>This store</h2><ul><li>Price: ' . self::money($p['price']) . '</li><li>'
-            . ($p['stock'] > 0 ? 'In stock: ' . (int) $p['stock'] : 'Out of stock') . '</li>'
-            . ($p['needs_prescription'] ? '<li>A prescription is needed.</li>' : '') . '</ul>';
-
-        return [200, self::page($p['label'], $body)];
-    }
-
-    /** A null field is left out, never shown as 0. */
-    private static function details(MedicineDetail $d): string
-    {
-        $img = $d->productImage !== null && preg_match('#^https?://#', $d->productImage)
-            ? '<img src="' . self::e($d->productImage) . '" alt="' . self::e($d->productName) . '" width="160">' : '';
-        $facts = [
-            'Generic' => $d->genericName, 'Strength' => $d->strength, 'Form' => $d->dosageForm,
-            'Maker' => $d->manufacturer?->name, 'Pack' => trim(($d->size ?? '') . ' ' . ($d->unit ?? '')) ?: null,
-        ];
-        $list = '';
-        foreach ($facts as $label => $value) {
-            if ($value !== null) {
-                $list .= "<li>$label: " . self::e($value) . '</li>';
-            }
+        // Two records were merged: the answer carries the ID to keep.
+        if ($medicine && $medicine->uuid !== $product['oushodh_uuid']) {
+            $this->db->prepare('UPDATE products SET oushodh_uuid = ? WHERE sku = ?')->execute([$medicine->uuid, $sku]);
         }
 
-        $mrp = '';
-        $p = $d->prices;
-        if ($p->unit) {
-            $mrp .= '<li>Per unit: ' . self::money($p->unit->amount) . self::src($p->unit->source) . '</li>';
-        }
-        if ($p->strip) {
-            $mrp .= '<li>Per strip: ' . self::money($p->strip->amount) . self::src($p->strip->source) . '</li>';
-        }
-        foreach ($p->sizes as $s) {
-            $mrp .= '<li>' . self::e($s->size ?? 'Size') . ': ' . self::money($s->amount) . self::src($s->source) . '</li>';
-        }
-        foreach ($p->packs as $k) {
-            $mrp .= '<li>' . self::e($k->label) . ': ' . self::money($k->amount) . self::src($k->source) . '</li>';
-        }
-
-        return $img . '<h2>' . self::e($d->productName) . '</h2><ul>' . $list . '</ul>'
-            . ($mrp !== '' ? '<h3>MRP</h3><ul>' . $mrp . '</ul>' : '');
+        return $this->page('product', $product['label'], ['product' => $product, 'medicine' => $medicine]);
     }
 
-    private static function money(float $amount): string
+    private function search(mixed $q): Response
     {
-        return 'Tk ' . self::e(rtrim(rtrim(number_format($amount, 2, '.', ''), '0'), '.'));
+        $q = is_string($q) ? trim($q) : '';
+        if (mb_strlen($q) < 3 || mb_strlen($q) > 100) {
+            return Response::json(['error' => 'Type at least 3 letters.'], 400);
+        }
+        if (!$this->client) {
+            return Response::json(['error' => self::NO_KEY], 503);
+        }
+        try {
+            $items = $this->client->search($q, limit: 10)->items;
+        } catch (OushodhException $e) {
+            error_log('Oushodh: search failed: ' . $e->getMessage());
+
+            return Response::json(['error' => 'Search is not available right now. Try again in a moment.'], 502);
+        }
+
+        return Response::json(['items' => array_map(fn($m) => (new Medicine($m))->row(), $items)]);
     }
 
-    private static function src(string $source): string
+    private function image(string $file): Response
     {
-        return ' (source: ' . self::e($source) . ')';
+        if (!$this->client || !Medicine::isPictureName($file)) {
+            return $this->notFound();
+        }
+        try {
+            return Response::picture($this->client->getImage($file));
+        } catch (OushodhException) {
+            return $this->notFound();
+        }
     }
 
-    private static function e(string $s): string
+    /** @return array<string, mixed>|false */
+    private function find(string $sku): array|false
     {
-        return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $stmt = $this->db->prepare('SELECT * FROM products WHERE sku = ?');
+        $stmt->execute([$sku]);
+
+        return $stmt->fetch();
     }
 
-    private static function page(string $title, string $body): string
+    private function notFound(): Response
     {
-        return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'
-            . self::e($title) . '</title></head><body>' . $body . '</body></html>';
+        return $this->page('not-found', 'Not found', [], 404);
+    }
+
+    /** @param array<string, mixed> $vars */
+    private function page(string $view, string $title, array $vars = [], int $status = 200): Response
+    {
+        return new Response(View::page($view, $title, $this->client !== null, $vars), $status);
     }
 }
